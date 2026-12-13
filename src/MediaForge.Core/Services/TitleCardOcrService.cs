@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using MediaForge.Models;
 
 namespace MediaForge.Services;
@@ -10,7 +9,7 @@ public sealed class TitleCardOcrService
     private readonly ProcessRunner _runner;
     public TitleCardOcrService(ProcessRunner runner) => _runner = runner;
 
-    /// <summary>Samples 45 seconds into each chapter-derived segment, matching the title-card position used by Paw Patrol DVDs.</summary>
+    /// <summary>Samples 45 seconds into each chapter-derived segment to capture the episode title card.</summary>
     public static IReadOnlyList<double> PlanSampleTimes(
         IReadOnlyList<double> chapterDurationsSeconds, IReadOnlyList<ChapterRangeSuggestion> ranges)
     {
@@ -79,16 +78,15 @@ public sealed record TitleCardSample(double TimestampSeconds, string Text, strin
 /// <summary>Maps title-card OCR to episode titles, requiring a strong unique match.</summary>
 public sealed class EpisodeTitleCardMatcher
 {
-    private static readonly HashSet<string> Ignored = new(StringComparer.OrdinalIgnoreCase)
-        { "the", "and", "for", "with", "from", "episode", "part", "pups", "save", "saves", "stop", "stops" };
-
     public EpisodeTitleCardMatch? Match(string ocrText, IReadOnlyList<TmdbEpisode> episodes)
     {
-        var observed = Tokens(ocrText);
-        if (observed.Count < 2 || episodes.Count == 0) return null;
+        if (episodes.Count == 0) return null;
+        var motifs = TextNormalizer.FindRecurringCatalogMotifs(episodes);
+        var observed = TextNormalizer.TokenizeMediaText(ocrText, motifs);
+        if (observed.Count < 2) return null;
         var ranked = episodes.Select(episode =>
         {
-            var title = Tokens(episode.Name);
+            var title = TextNormalizer.TokenizeMediaText(episode.Name, motifs);
             var overlap = observed.Intersect(title, StringComparer.OrdinalIgnoreCase).Count();
             var precision = overlap / (double)observed.Count;
             var recall = overlap / (double)Math.Max(1, title.Count);
@@ -101,9 +99,6 @@ public sealed class EpisodeTitleCardMatcher
             ? new EpisodeTitleCardMatch(best.Episode, best.Score, margin, ocrText.Trim())
             : null;
     }
-
-    private static HashSet<string> Tokens(string text) => Regex.Matches(text.ToLowerInvariant(), @"[a-z0-9]{2,}")
-        .Select(match => match.Value).Where(token => !Ignored.Contains(token)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed record EpisodeTitleCardMatch(TmdbEpisode Episode, int Confidence, int Margin, string RecognizedText);

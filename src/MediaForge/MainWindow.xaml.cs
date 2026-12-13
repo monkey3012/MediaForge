@@ -21,17 +21,13 @@ public partial class MainWindow : Window
     private readonly SettingsService _settingsSvc = new();
     private readonly MakeMkvService _makeMkv = new(new ProcessRunner());
     private readonly ProcessConsoleWindow _console = new();
-    private readonly Queue<long> _queue = new();
-    private readonly HashSet<long> _queuedIds = new();
+    private readonly ForgeQueueManager _queueManager = new();
     private readonly ObservableCollection<MediaJob> _jobs = new();
     private AppSettings _settings;
     private SettingsWindow? _settingsWindow;
     private DiscWindow? _discWindow;
     private Task? _queueWorker;
     private CancellationTokenSource? _activeJobCts;
-    private bool _queuePaused;
-    private MediaJob? _activeJob;
-    private readonly HashSet<long> _removeAfterStop = new();
     private bool _hammerAnimating;
 
     public MainWindow()
@@ -90,22 +86,19 @@ public partial class MainWindow : Window
 
         var selectedIds = JobsGrid.SelectedItems.Cast<MediaJob>().Select(x => x.Id).ToHashSet();
         var latestJobs = loadedJobs ?? _db.LoadAll();
-
-        var queuePositions = new Dictionary<long, int>();
-        var queueIndex = 1;
-        foreach (var id in _queue)
-            queuePositions[id] = queueIndex++;
+        var queuePositions = _queueManager.GetQueuePositions();
+        var active = _queueManager.ActiveJob;
 
         _jobs.Clear();
         foreach (var item in latestJobs)
         {
             if (queuePositions.TryGetValue(item.Id, out var pos))
                 item.QueuePosition = pos;
-            if (_activeJob is not null && item.Id == _activeJob.Id)
+            if (active is not null && item.Id == active.Id)
             {
-                item.Status = _activeJob.Status;
-                item.Stage = _activeJob.Stage;
-                item.Progress = _activeJob.Progress;
+                item.Status = active.Status;
+                item.Stage = active.Stage;
+                item.Progress = active.Progress;
             }
             _jobs.Add(item);
         }
@@ -140,12 +133,13 @@ public partial class MainWindow : Window
 
     private void UpdateForgeStatusUi()
     {
-        QueueCountText.Text = $" {_queue.Count} pending";
-        var pct = Math.Clamp(_activeJob?.Progress ?? 0, 0, 100);
+        var active = _queueManager.ActiveJob;
+        QueueCountText.Text = $" {_queueManager.PendingCount} pending";
+        var pct = Math.Clamp(active?.Progress ?? 0, 0, 100);
         ForgeProgressBar.Value = pct;
         ForgeProgressText.Text = $"{pct}%";
 
-        if (_activeJob is null)
+        if (active is null)
         {
             ForgeHammerRotate.BeginAnimation(System.Windows.Media.RotateTransform.AngleProperty, null);
             ForgeHammerRotate.Angle = 18;
@@ -157,14 +151,13 @@ public partial class MainWindow : Window
             AnimateHammerStrike();
         }
 
-        PauseQueueButton.Content = _queuePaused ? "Resume Queue" : "Pause Queue";
+        PauseQueueButton.Content = _queueManager.IsPaused ? "Resume Queue" : "Pause Queue";
         StopCurrentButton.IsEnabled = _activeJobCts is { IsCancellationRequested: false };
-        CurrentJobText.Text = _activeJob is null ? " None" : $" {_activeJob.SourceName}";
+        CurrentJobText.Text = active is null ? " None" : $" {active.SourceName}";
         FooterStatusText.Text = _queueWorker is { IsCompleted: false }
             ? "Queue is running."
             : "Queue is idle.";
     }
-
 
     private void AnimateHammerStrike()
     {
@@ -236,6 +229,7 @@ public partial class MainWindow : Window
         };
         w.Show();
     }
+
     private void ImportFiles_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog
@@ -340,15 +334,13 @@ public partial class MainWindow : Window
         var added = 0;
         foreach (var job in selected)
         {
-            if (job.Status == JobStatus.Completed || _queuedIds.Contains(job.Id) || _activeJob?.Id == job.Id)
+            if (!_queueManager.TryEnqueue(job))
                 continue;
 
             job.Status = JobStatus.Queued;
             job.Stage = "Queued";
             job.ErrorMessage = null;
             _db.Upsert(job);
-            _queue.Enqueue(job.Id);
-            _queuedIds.Add(job.Id);
             added++;
         }
 
@@ -373,18 +365,19 @@ public partial class MainWindow : Window
 
         try
         {
-            while (_queue.Count > 0)
+            while (_queueManager.PendingCount > 0)
             {
-                while (_queuePaused)
+                while (_queueManager.IsPaused)
                     await Task.Delay(150, CancellationToken.None);
 
-                var id = _queue.Dequeue();
-                _queuedIds.Remove(id);
+                if (!_queueManager.TryDequeueNext(out var id))
+                    break;
+
                 var job = _db.GetById(id);
                 if (job is null)
                     continue;
 
-                _activeJob = job;
+                _queueManager.SetActive(job);
                 _activeJobCts = new CancellationTokenSource();
                 Refresh();
 
@@ -437,9 +430,9 @@ public partial class MainWindow : Window
                 finally
                 {
                     var completedCts = _activeJobCts;
-                    var removeAfterStop = _removeAfterStop.Remove(job.Id);
+                    var removeAfterStop = _queueManager.ConsumeRemoveAfterStop(job.Id);
                     _activeJobCts = null;
-                    _activeJob = null;
+                    _queueManager.SetActive(null);
                     completedCts?.Dispose();
                     if (removeAfterStop) _db.Delete(job.Id);
                     Refresh();
@@ -455,8 +448,8 @@ public partial class MainWindow : Window
 
     private void PauseQueue_Click(object sender, RoutedEventArgs e)
     {
-        _queuePaused = !_queuePaused;
-        FooterStatusText.Text = _queuePaused
+        var paused = _queueManager.TogglePause();
+        FooterStatusText.Text = paused
             ? "Queue paused. The current process will finish; no next job will start until Resume Queue is clicked."
             : "Queue resumed.";
         Refresh();
@@ -464,21 +457,17 @@ public partial class MainWindow : Window
 
     private void MoveSelectedUp_Click(object sender, RoutedEventArgs e)
     {
-        var ids = JobsGrid.SelectedItems.Cast<MediaJob>().Select(x => x.Id).Where(_queuedIds.Contains).ToList();
+        var ids = JobsGrid.SelectedItems.Cast<MediaJob>().Select(x => x.Id).ToList();
         if (ids.Count == 0) return;
-        var reordered = _queue.ToList();
-        foreach (var id in ids) { var i = reordered.IndexOf(id); if (i > 0) (reordered[i - 1], reordered[i]) = (reordered[i], reordered[i - 1]); }
-        _queue.Clear(); foreach (var id in reordered) _queue.Enqueue(id);
+        _queueManager.MoveUp(ids);
         Refresh();
     }
 
     private void MoveSelectedDown_Click(object sender, RoutedEventArgs e)
     {
-        var ids = JobsGrid.SelectedItems.Cast<MediaJob>().Select(x => x.Id).Where(_queuedIds.Contains).ToList();
+        var ids = JobsGrid.SelectedItems.Cast<MediaJob>().Select(x => x.Id).ToList();
         if (ids.Count == 0) return;
-        var reordered = _queue.ToList();
-        for (var k = ids.Count - 1; k >= 0; k--) { var i = reordered.IndexOf(ids[k]); if (i >= 0 && i < reordered.Count - 1) (reordered[i + 1], reordered[i]) = (reordered[i], reordered[i + 1]); }
-        _queue.Clear(); foreach (var id in reordered) _queue.Enqueue(id);
+        _queueManager.MoveDown(ids);
         Refresh();
     }
 
@@ -488,16 +477,14 @@ public partial class MainWindow : Window
         if (selected.Count == 0) return;
         foreach (var job in selected)
         {
-            if (_activeJob?.Id == job.Id)
+            if (_queueManager.IsActive(job.Id))
             {
-                _removeAfterStop.Add(job.Id);
+                _queueManager.MarkRemoveAfterStop(job.Id);
                 StopCurrentButton.IsEnabled = false;
                 _activeJobCts?.Cancel();
                 continue;
             }
-            var remaining = _queue.Where(id => id != job.Id).ToList();
-            _queue.Clear(); foreach (var id in remaining) _queue.Enqueue(id);
-            _queuedIds.Remove(job.Id);
+            _queueManager.RemovePending(job.Id);
             _db.Delete(job.Id);
         }
         FooterStatusText.Text = "Selected item(s) removed from the processing list. Active jobs are stopped first.";
@@ -507,7 +494,14 @@ public partial class MainWindow : Window
     private void RetrySelected_Click(object sender, RoutedEventArgs e)
     {
         var selected = JobsGrid.SelectedItems.Cast<MediaJob>().Where(x => x.Status == JobStatus.Failed || x.Status == JobStatus.Cancelled).ToList();
-        foreach (var job in selected) { job.Status = JobStatus.Queued; job.Stage = "Queued for retry"; job.ErrorMessage = null; _db.Upsert(job); if (_queuedIds.Add(job.Id)) _queue.Enqueue(job.Id); }
+        foreach (var job in selected)
+        {
+            job.Status = JobStatus.Queued;
+            job.Stage = "Queued for retry";
+            job.ErrorMessage = null;
+            _db.Upsert(job);
+            _queueManager.TryEnqueueId(job.Id);
+        }
         Refresh();
         if (selected.Count > 0) StartQueueWorker();
     }

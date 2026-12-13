@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using MediaForge.Models;
+
 namespace MediaForge.Services;
 
 /// <summary>Matches a disc label and MakeMKV title order to a TMDB DVD episode group.</summary>
@@ -7,11 +8,11 @@ public sealed class DvdEpisodeGroupMatcher
 {
     public TmdbEpisodeGroupSetDto? FindDiscGroup(string discLabel, string showTitle, IEnumerable<TmdbEpisodeGroupDetailsDto> catalogs)
     {
-        var disc = Normalize(RemoveShowTitle(discLabel, showTitle));
+        var disc = TextNormalizer.NormalizeDiscDescriptor(RemoveShowTitle(discLabel, showTitle));
         if (disc.Length == 0) return null;
         var ranked = catalogs.Where(catalog => catalog.Type == 3)
             .SelectMany(catalog => catalog.Groups.Select(group => (Catalog: catalog, Group: group)))
-            .Select(x => (x.Catalog, x.Group, Score: LabelScore(disc, Normalize(RemoveShowTitle(x.Group.Name, showTitle)))))
+            .Select(x => (x.Catalog, x.Group, Score: LabelScore(disc, TextNormalizer.NormalizeDiscDescriptor(RemoveShowTitle(x.Group.Name, showTitle)))))
             .Where(x => x.Score >= 85).OrderByDescending(x => x.Score).ToList();
         if (ranked.Count == 0 || (ranked.Count > 1 && ranked[0].Score - ranked[1].Score < 10)) return null;
         return ranked[0].Group;
@@ -23,6 +24,7 @@ public sealed class DvdEpisodeGroupMatcher
         var seasons = group.Episodes.Select(x => x.SeasonNumber).Where(x => x > 0).Distinct().ToList();
         return seasons.Count == 1 ? seasons[0] : null;
     }
+
     public IReadOnlyDictionary<long, IReadOnlyList<TmdbEpisode>> MatchTitles(IReadOnlyList<MediaJob> jobs, TmdbEpisodeGroupSetDto group)
     {
         var orderedJobs = jobs.Select((job, index) => (Job: job, Index: index, TitleOrder: EpisodeIdentificationService.GetTitleOrder(job)))
@@ -45,9 +47,9 @@ public sealed class DvdEpisodeGroupMatcher
             var paths = new List<Path>();
             for (var count = 1; count <= 8 && episodeIndex + count <= orderedEpisodes.Count; count++)
             {
-                var group = orderedEpisodes.Skip(episodeIndex).Take(count).ToList();
-                if (group.Any(ep => ep.RuntimeMinutes is not > 0)) break;
-                var expected = group.Sum(ep => ep.RuntimeMinutes!.Value);
+                var slice = orderedEpisodes.Skip(episodeIndex).Take(count).ToList();
+                if (slice.Any(ep => ep.RuntimeMinutes is not > 0)) break;
+                var expected = slice.Sum(ep => ep.RuntimeMinutes!.Value);
                 var error = Math.Abs(expected - sourceMinutes) / Math.Max(expected, 1.0);
                 // DVDs often include padding, credits, or edits. Keep plausible options,
                 // but reject runtime fits too far from the official combined runtime.
@@ -77,8 +79,12 @@ public sealed class DvdEpisodeGroupMatcher
 
     private static TmdbEpisode ToEpisode(TmdbEpisodeGroupEpisodeDto episode) => new()
     {
-        Id = episode.Id, Name = episode.Name, SeasonNumber = episode.SeasonNumber,
-        EpisodeNumber = episode.EpisodeNumber, RuntimeMinutes = episode.RuntimeMinutes, AirDate = episode.AirDate
+        Id = episode.Id,
+        Name = episode.Name,
+        SeasonNumber = episode.SeasonNumber,
+        EpisodeNumber = episode.EpisodeNumber,
+        RuntimeMinutes = episode.RuntimeMinutes,
+        AirDate = episode.AirDate
     };
 
     private sealed record Path(double Error, int[][] Counts);
@@ -95,10 +101,8 @@ public sealed class DvdEpisodeGroupMatcher
 
     private static string RemoveShowTitle(string label, string showTitle)
     {
-        var normalized = Normalize(label);
-        var show = Normalize(showTitle);
+        var normalized = TextNormalizer.NormalizeDiscDescriptor(label);
+        var show = TextNormalizer.NormalizeDiscDescriptor(showTitle);
         return show.Length == 0 ? normalized : Regex.Replace(normalized, $@"\b{Regex.Escape(show)}\b", " ", RegexOptions.IgnoreCase).Trim();
     }
-    private static string Normalize(string value) => string.Join(' ', Regex.Replace(Regex.Replace(value.ToLowerInvariant(), @"\b(?:hd|uhd|disc|disk|dvd|blu ray|bluray)\b", " "), @"[^a-z0-9]+", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries));
 }
-

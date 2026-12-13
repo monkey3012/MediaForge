@@ -4,6 +4,12 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MediaForge", "src\MediaForge\MediaForge.csproj", "{B8B7F0C5-0A8D-4D8C-8A42-0F1E4C2E8A10}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MediaForge.Core", "src\MediaForge.Core\MediaForge.Core.csproj", "{C4E2B81A-7D3F-4E91-9A62-8C5F1B3D2E40}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MediaForge.Tests", "tests\MediaForge.Tests\MediaForge.Tests.csproj", "{D9F4A62E-3B1C-4A85-B720-5E6C9A1F4D82}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EpisodeIdentificationChecks", "tests\EpisodeIdentificationChecks\EpisodeIdentificationChecks.csproj", "{E7A3C19F-8E4B-4D62-A153-2B9E7C4F8A11}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -14,5 +20,17 @@ Global
 		{B8B7F0C5-0A8D-4D8C-8A42-0F1E4C2E8A10}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B8B7F0C5-0A8D-4D8C-8A42-0F1E4C2E8A10}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B8B7F0C5-0A8D-4D8C-8A42-0F1E4C2E8A10}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C4E2B81A-7D3F-4E91-9A62-8C5F1B3D2E40}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C4E2B81A-7D3F-4E91-9A62-8C5F1B3D2E40}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C4E2B81A-7D3F-4E91-9A62-8C5F1B3D2E40}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C4E2B81A-7D3F-4E91-9A62-8C5F1B3D2E40}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D9F4A62E-3B1C-4A85-B720-5E6C9A1F4D82}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D9F4A62E-3B1C-4A85-B720-5E6C9A1F4D82}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D9F4A62E-3B1C-4A85-B720-5E6C9A1F4D82}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D9F4A62E-3B1C-4A85-B720-5E6C9A1F4D82}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E7A3C19F-8E4B-4D62-A153-2B9E7C4F8A11}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E7A3C19F-8E4B-4D62-A153-2B9E7C4F8A11}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E7A3C19F-8E4B-4D62-A153-2B9E7C4F8A11}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E7A3C19F-8E4B-4D62-A153-2B9E7C4F8A11}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
