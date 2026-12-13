@@ -1,0 +1,91 @@
+name: Build & Verify MediaForge (Windows)
+
+on:
+  push:
+    branches:
+      - main
+      - 'v2-*'
+      - 'chore/*'
+      - 'fix/*'
+      - 'feat/*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-and-check:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute artifact metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $rawBranch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+          $safeBranch = ($rawBranch -replace '[^A-Za-z0-9._-]+', '-').Trim('-')
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $artifactName = "MediaForge-win-x64-$safeBranch-$shortSha"
+          "branch=$rawBranch" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "artifact_name=$artifactName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore src/MediaForge/MediaForge.csproj
+
+      - name: Build WPF application (Release)
+        run: dotnet build src/MediaForge/MediaForge.csproj -c Release --no-restore
+
+      - name: Run episode identification regression checks
+        shell: pwsh
+        run: |
+          dotnet run --project tests/EpisodeIdentificationChecks/EpisodeIdentificationChecks.csproj -c Release | Tee-Object -FilePath checks-output.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish single-file Windows x64 executable
+        run: >
+          dotnet publish src/MediaForge/MediaForge.csproj
+          -c Release
+          -r win-x64
+          --self-contained true
+          -o publish
+          -p:DebugType=None
+          -p:DebugSymbols=false
+
+      - name: Upload MediaForge.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: publish/MediaForge.exe
+          retention-days: 30
+
+      - name: Write tester summary
+        shell: pwsh
+        run: |
+          $exeSizeMb = [Math]::Round((Get-Item "publish/MediaForge.exe").Length / 1MB, 2)
+          $summary = @(
+            "## MediaForge Windows Build Ready",
+            "",
+            "- **Branch:** ``${{ steps.meta.outputs.branch }}`` (``${{ steps.meta.outputs.short_sha }}``)",
+            "- **Artifact:** ``${{ steps.meta.outputs.artifact_name }}.zip`` ($exeSizeMb MB)",
+            "",
+            "### How to test on Windows 11",
+            "1. Scroll down to **Artifacts** and download **``${{ steps.meta.outputs.artifact_name }}``**.",
+            "2. Unzip it and double-click **``MediaForge.exe``** *(if Windows SmartScreen prompts for an unsigned build, click **More info -> Run anyway**)*. ",
+            "",
+            "<details><summary>Episode identification check output</summary>",
+            "",
+            '```text'
+          ) + (Get-Content "checks-output.txt") + @(
+            '```',
+            "</details>"
+          )
+          $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
