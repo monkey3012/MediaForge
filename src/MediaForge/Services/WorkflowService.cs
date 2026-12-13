@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using MediaForge.Models;
 
@@ -63,11 +64,25 @@ public sealed class WorkflowService
             var commandArguments = hb.BuildArguments(sourcePath, outp, s.HandBrakePresetName, HandBrakeService.FindPresetFile(), j.ChapterStart, j.ChapterEnd);
             processStarted?.Invoke(s.HandBrakeCliPath, commandArguments);
 
+            var lastReportedPercent = -1;
+            var lastPersistedPercent = -1;
+            var persistWatch = Stopwatch.StartNew();
             var result = await hb.EncodeAsync(s.HandBrakeCliPath, sourcePath, outp, s.HandBrakePresetName, HandBrakeService.FindPresetFile(), e =>
             {
+                if (e.Percent == lastReportedPercent)
+                    return;
+
+                lastReportedPercent = e.Percent;
                 j.Progress = e.Percent;
                 j.Stage = e.Percent > 0 ? $"Encoding {e.Percent}%" : "Encoding";
-                db.Upsert(j);
+
+                if (e.Percent >= 100 || e.Percent - lastPersistedPercent >= 5 || persistWatch.ElapsedMilliseconds >= 2000)
+                {
+                    db.Upsert(j);
+                    lastPersistedPercent = e.Percent;
+                    persistWatch.Restart();
+                }
+
                 changed?.Invoke(j);
             }, token, liveOutput, j.ChapterStart, j.ChapterEnd);
 

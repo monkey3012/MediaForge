@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -22,6 +23,7 @@ public partial class MainWindow : Window
     private readonly ProcessConsoleWindow _console = new();
     private readonly Queue<long> _queue = new();
     private readonly HashSet<long> _queuedIds = new();
+    private readonly ObservableCollection<MediaJob> _jobs = new();
     private AppSettings _settings;
     private SettingsWindow? _settingsWindow;
     private DiscWindow? _discWindow;
@@ -35,6 +37,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        JobsGrid.ItemsSource = _jobs;
         // Load the taskbar/window icon as a PNG resource. Loading the ICO directly
         // through XAML can trigger WPF TypeConverterMarkupExtension/BAML failures.
         Icon = new BitmapImage(new Uri("pack://application:,,,/MediaForge;component/Assets/MediaForgeTaskbar.png", UriKind.Absolute));
@@ -82,22 +85,61 @@ public partial class MainWindow : Window
 
     private void Refresh(IReadOnlyList<MediaJob>? loadedJobs = null)
     {
-        var selectedIds = JobsGrid.SelectedItems.Cast<MediaJob>().Select(x => x.Id).ToHashSet();
-        JobsGrid.ItemsSource = null;
-        JobsGrid.ItemsSource = loadedJobs ?? _db.LoadAll();
+        if (!_databaseReady && loadedJobs is null)
+            return;
 
-        foreach (var item in JobsGrid.Items.Cast<object>().OfType<MediaJob>())
+        var selectedIds = JobsGrid.SelectedItems.Cast<MediaJob>().Select(x => x.Id).ToHashSet();
+        var latestJobs = loadedJobs ?? _db.LoadAll();
+
+        var queuePositions = new Dictionary<long, int>();
+        var queueIndex = 1;
+        foreach (var id in _queue)
+            queuePositions[id] = queueIndex++;
+
+        _jobs.Clear();
+        foreach (var item in latestJobs)
+        {
+            if (queuePositions.TryGetValue(item.Id, out var pos))
+                item.QueuePosition = pos;
+            if (_activeJob is not null && item.Id == _activeJob.Id)
+            {
+                item.Status = _activeJob.Status;
+                item.Stage = _activeJob.Stage;
+                item.Progress = _activeJob.Progress;
+            }
+            _jobs.Add(item);
+        }
+
+        JobsGrid.SelectedItems.Clear();
+        foreach (var item in _jobs)
         {
             if (selectedIds.Contains(item.Id))
                 JobsGrid.SelectedItems.Add(item);
         }
 
-        var queueIndex = 1;
-        foreach (var id in _queue)
+        UpdateForgeStatusUi();
+        ApplyQueueColumnSettings();
+    }
+
+    private void UpdateActiveJobUi(MediaJob updated)
+    {
+        var row = _jobs.FirstOrDefault(x => x.Id == updated.Id);
+        if (row is not null && !ReferenceEquals(row, updated))
         {
-            var queuedJob = JobsGrid.Items.Cast<object>().OfType<MediaJob>().FirstOrDefault(x => x.Id == id);
-            if (queuedJob is not null) queuedJob.QueuePosition = queueIndex++;
+            row.Status = updated.Status;
+            row.Stage = updated.Stage;
+            row.Progress = updated.Progress;
+            row.RippedSizeBytes = updated.RippedSizeBytes;
+            row.EncodedSizeBytes = updated.EncodedSizeBytes;
+            row.OutputPath = updated.OutputPath;
+            row.ErrorMessage = updated.ErrorMessage;
         }
+
+        UpdateForgeStatusUi();
+    }
+
+    private void UpdateForgeStatusUi()
+    {
         QueueCountText.Text = $" {_queue.Count} pending";
         var pct = Math.Clamp(_activeJob?.Progress ?? 0, 0, 100);
         ForgeProgressBar.Value = pct;
@@ -114,8 +156,9 @@ public partial class MainWindow : Window
             _hammerAnimating = true;
             AnimateHammerStrike();
         }
-        ApplyQueueColumnSettings();
+
         PauseQueueButton.Content = _queuePaused ? "Resume Queue" : "Pause Queue";
+        StopCurrentButton.IsEnabled = _activeJobCts is { IsCancellationRequested: false };
         CurrentJobText.Text = _activeJob is null ? " None" : $" {_activeJob.SourceName}";
         FooterStatusText.Text = _queueWorker is { IsCompleted: false }
             ? "Queue is running."
@@ -223,7 +266,7 @@ public partial class MainWindow : Window
                 RippedSizeBytes = TryGetFileSize(file)
             };
 
-            while (_db.LoadAll().Any(x => x.Id == job.Id))
+            while (existing.Any(x => x.Id == job.Id))
                 job.Id++;
 
             _db.Upsert(job);
@@ -297,7 +340,7 @@ public partial class MainWindow : Window
         var added = 0;
         foreach (var job in selected)
         {
-            if (job.Status == JobStatus.Completed || _queuedIds.Contains(job.Id) || ReferenceEquals(_activeJob, job))
+            if (job.Status == JobStatus.Completed || _queuedIds.Contains(job.Id) || _activeJob?.Id == job.Id)
                 continue;
 
             job.Status = JobStatus.Queued;
@@ -337,7 +380,7 @@ public partial class MainWindow : Window
 
                 var id = _queue.Dequeue();
                 _queuedIds.Remove(id);
-                var job = _db.LoadAll().FirstOrDefault(x => x.Id == id);
+                var job = _db.GetById(id);
                 if (job is null)
                     continue;
 
@@ -355,7 +398,7 @@ public partial class MainWindow : Window
                         await wf.EncodeExistingAsync(
                             job,
                             _settings,
-                            changed: _ => Dispatcher.InvokeAsync(() => Refresh()),
+                            changed: updated => Dispatcher.InvokeAsync(() => UpdateActiveJobUi(updated)),
                             token: _activeJobCts.Token,
                             liveOutput: line => _console.Append(line),
                             processStarted: (exe, args) => _console.StartProcess(exe, args));
@@ -366,7 +409,7 @@ public partial class MainWindow : Window
                         !string.IsNullOrWhiteSpace(job.Title) &&
                         job.Year != null)
                     {
-                        wf.Organize(job, _settings, _ => Dispatcher.InvokeAsync(() => Refresh()));
+                        wf.Organize(job, _settings, updated => Dispatcher.InvokeAsync(() => UpdateActiveJobUi(updated)));
                     }
                     else if (job.Status == JobStatus.Encoded)
                     {
@@ -445,9 +488,10 @@ public partial class MainWindow : Window
         if (selected.Count == 0) return;
         foreach (var job in selected)
         {
-            if (ReferenceEquals(_activeJob, job))
+            if (_activeJob?.Id == job.Id)
             {
                 _removeAfterStop.Add(job.Id);
+                StopCurrentButton.IsEnabled = false;
                 _activeJobCts?.Cancel();
                 continue;
             }
@@ -470,7 +514,8 @@ public partial class MainWindow : Window
 
     private void StopCurrent_Click(object sender, RoutedEventArgs e)
     {
-        if (_activeJobCts is null) return;
+        if (_activeJobCts is null || _activeJobCts.IsCancellationRequested) return;
+        StopCurrentButton.IsEnabled = false;
         FooterStatusText.Text = "Stopping the current MakeMKV/HandBrake process...";
         _activeJobCts.Cancel();
     }

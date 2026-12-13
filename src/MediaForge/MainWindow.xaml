@@ -22,6 +22,7 @@
                 <Button x:Name="ThemeButton" Content="Light Mode" Padding="18,8" Margin="8,0,0,0" Click="Theme_Click"/>
                 <Button Content="Process / Add to Queue" Padding="18,8" Margin="8,0,0,0" Click="Process_Click"/>
                 <Button x:Name="PauseQueueButton" Content="Pause Queue" Padding="18,8" Margin="8,0,0,0" Click="PauseQueue_Click"/>
+                <Button x:Name="StopCurrentButton" Content="Stop Current" Padding="18,8" Margin="8,0,0,0" Click="StopCurrent_Click" IsEnabled="False"/>
                 <Button Content="Live Console" Padding="18,8" Margin="8,0,0,0" Click="Console_Click"/>
                 <Button Content="Organize Selected" Padding="18,8" Margin="8,0,0,0" Click="Organize_Click"/>
             </WrapPanel>
