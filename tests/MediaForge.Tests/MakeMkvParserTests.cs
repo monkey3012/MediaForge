@@ -12,7 +12,7 @@ public sealed class MakeMkvParserTests
         const string robotOutput = """
             DRV:0,2,999,1,"BD-RE HL-DT-ST WH16NS40","PAW_PATROL_AIR_RESCUE","E:"
             DRV:1,256,999,0,"","",""
-            DRV:2,0,999,0,"DVD-ROM Virtual","","F:\\"
+            DRV:2,0,999,0,"DVD-ROM Virtual","","F:\"
             """;
 
         var drives = MakeMkvService.ParseDrives(robotOutput);
