@@ -11,16 +11,11 @@ public sealed class EpisodeIdentificationService
 {
     private static readonly Regex SeasonEpisodePattern = new(@"\bS(?:eason)?[ ._-]?(?<season>\d{1,2})[ ._-]*E(?:pisode)?[ ._-]?(?<episode>\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex EpisodePattern = new(@"\b(?:episode|ep)[ ._-]?(?<episode>\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly HashSet<string> NoiseWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "a", "an", "and", "the", "of", "to", "in", "on", "for", "with", "part", "pt", "episode", "ep", "season", "series", "disc", "disk", "dvd", "hd", "uhd", "set", "collection", "complete", "edition", "volume", "pups", "save", "saves", "stop", "stops", "vs"
-    };
 
     public EpisodeMatchResult Match(MediaJob job, int seasonNumber, IReadOnlyList<TmdbEpisode> episodes, string? showTitle = null, bool useDiscContext = false)
     {
         if (episodes.Count == 0)
             return EpisodeMatchResult.NoMatch("No episode catalog is available.");
-
 
         var id = job.Season == seasonNumber && job.Episode is > 0 ? job.Episode : FindExplicitEpisode(job, seasonNumber);
         if (id.HasValue)
@@ -31,16 +26,24 @@ public sealed class EpisodeIdentificationService
                     episodes.Select(x => new EpisodeCandidateScore(x, x.EpisodeNumber == exact.EpisodeNumber ? 100 : 0)).ToList());
         }
 
-        var fileTokens = Tokenize(GetSourceFileText(job));
-        var sourceTokens = Tokenize(useDiscContext ? GetSourceText(job) : GetSourceFileText(job));
-        if (!string.IsNullOrWhiteSpace(showTitle)) sourceTokens.ExceptWith(Tokenize(showTitle));
-        if (!string.IsNullOrWhiteSpace(showTitle)) fileTokens.ExceptWith(Tokenize(showTitle));
+        // For single-episode disambiguation, automatically suppress boilerplate words that recur
+        // across >= 50% of the catalog (e.g. "Pups"/"Save", "The Gang", "The One With").
+        // Keep arc motifs when comparing across seasons via disc context.
+        var motifs = useDiscContext ? null : TextNormalizer.FindRecurringCatalogMotifs(episodes);
+        var fileTokens = TextNormalizer.TokenizeMediaText(GetSourceFileText(job), motifs);
+        var sourceTokens = TextNormalizer.TokenizeMediaText(useDiscContext ? GetSourceText(job) : GetSourceFileText(job), motifs);
+        if (!string.IsNullOrWhiteSpace(showTitle))
+        {
+            var showTokens = TextNormalizer.TokenizeMediaText(showTitle, motifs);
+            sourceTokens.ExceptWith(showTokens);
+            fileTokens.ExceptWith(showTokens);
+        }
         if (sourceTokens.Count == 0)
             return EpisodeMatchResult.NoMatch("No episode number or descriptive episode title was found in the source filename.");
 
-        var documentFrequency = BuildDocumentFrequency(episodes);
+        var documentFrequency = BuildDocumentFrequency(episodes, motifs);
         var ranked = episodes
-            .Select(ep => new EpisodeCandidateScore(ep, ScoreTitle(sourceTokens, Tokenize(ep.Name), documentFrequency)))
+            .Select(ep => new EpisodeCandidateScore(ep, ScoreTitle(sourceTokens, TextNormalizer.TokenizeMediaText(ep.Name, motifs), documentFrequency)))
             .OrderByDescending(x => x.Score)
             .ThenBy(x => x.Episode.EpisodeNumber)
             .ToList();
@@ -48,7 +51,7 @@ public sealed class EpisodeIdentificationService
         var best = ranked[0];
         var second = ranked.Count > 1 ? ranked[1].Score : 0;
         var margin = best.Score - second;
-        var bestTitleTokens = Tokenize(best.Episode.Name);
+        var bestTitleTokens = TextNormalizer.TokenizeMediaText(best.Episode.Name, motifs);
         var matchedFileTokens = fileTokens.Intersect(bestTitleTokens, StringComparer.OrdinalIgnoreCase).ToList();
         var fileTitleEvidence = ScoreTitle(fileTokens, bestTitleTokens, documentFrequency);
         var hasDistinctiveTitleEvidence = matchedFileTokens.Count >= 2 || matchedFileTokens.Any(token => documentFrequency.GetValueOrDefault(token) <= 2);
@@ -118,21 +121,11 @@ public sealed class EpisodeIdentificationService
         return match.Success && int.TryParse(match.Groups["number"].Value, out var number) ? number : null;
     }
 
-    private static HashSet<string> Tokenize(string value)
-    {
-        var normalized = Regex.Replace(value, @"([a-z])([A-Z])", "$1 $2");
-        normalized = Regex.Replace(normalized, @"\b(?:S\d{1,2}E\d{1,3}|\d{3,4}p|x26[45]|h26[45])\b", " ", RegexOptions.IgnoreCase);
-        return Regex.Matches(normalized.ToLowerInvariant(), @"[a-z0-9]{2,}")
-            .Select(x => x.Value)
-            .Where(x => !NoiseWords.Contains(x) && !Regex.IsMatch(x, @"^(?:(?:a\d+)?t\d+|a\d+)$", RegexOptions.IgnoreCase))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static Dictionary<string, int> BuildDocumentFrequency(IReadOnlyList<TmdbEpisode> episodes)
+    private static Dictionary<string, int> BuildDocumentFrequency(IReadOnlyList<TmdbEpisode> episodes, IReadOnlySet<string>? motifs)
     {
         var frequency = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var episode in episodes)
-            foreach (var token in Tokenize(episode.Name))
+            foreach (var token in TextNormalizer.TokenizeMediaText(episode.Name, motifs))
                 frequency[token] = frequency.GetValueOrDefault(token) + 1;
         return frequency;
     }
@@ -160,12 +153,3 @@ public sealed record EpisodeMatchResult(
 {
     public static EpisodeMatchResult NoMatch(string detail) => new(null, 0, 0, detail, Array.Empty<EpisodeCandidateScore>());
 }
-
-
-
-
-
-
-
-
-

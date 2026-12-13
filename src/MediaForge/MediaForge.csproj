@@ -15,7 +15,7 @@
     <ApplicationIcon>Assets\MediaForge.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.10" />
+    <ProjectReference Include="..\MediaForge.Core\MediaForge.Core.csproj" />
     <Resource Include="Assets\MediaForgeTaskbar.png" />
   </ItemGroup>
 </Project>

@@ -10,24 +10,17 @@ public sealed class JobDatabase
     private const string SelectColumns =
         "Id,SourceName,SourcePath,Status,Stage,Progress,SourceDurationSeconds,SourceChapterCount,SourceKind,MediaType,Title,Year,Season,Episode,EpisodeTitle,OutputPath,ErrorMessage,TmdbId,TmdbType,RippedSizeBytes,EncodedSizeBytes,ChapterStart,ChapterEnd,ChapterDurationsSeconds";
 
-    private readonly string _dbPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "MediaForge",
-        "mediaforge.db");
+    private readonly string _dbPath;
 
-    private SqliteConnection Open()
+    public JobDatabase(string? dbPath = null)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_dbPath)!);
-        var c = new SqliteConnection($"Data Source={_dbPath}");
-        c.Open();
-        using var pragma = c.CreateCommand();
-        pragma.CommandText = "PRAGMA busy_timeout=5000;";
-        pragma.ExecuteNonQuery();
-        return c;
-    }
+        _dbPath = string.IsNullOrWhiteSpace(dbPath)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "MediaForge",
+                "mediaforge.db")
+            : dbPath;
 
-    public JobDatabase()
-    {
         using var c = Open();
         using (var pragma = c.CreateCommand())
         {
@@ -40,6 +33,19 @@ public sealed class JobDatabase
             command.ExecuteNonQuery();
         }
         EnsureColumns(c);
+    }
+
+    private SqliteConnection Open()
+    {
+        var dir = Path.GetDirectoryName(_dbPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+        var c = new SqliteConnection($"Data Source={_dbPath}");
+        c.Open();
+        using var pragma = c.CreateCommand();
+        pragma.CommandText = "PRAGMA busy_timeout=5000;";
+        pragma.ExecuteNonQuery();
+        return c;
     }
 
     private static void EnsureColumns(SqliteConnection c)

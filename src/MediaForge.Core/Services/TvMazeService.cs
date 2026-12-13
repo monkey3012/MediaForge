@@ -56,8 +56,8 @@ public sealed class TvMazeService
 
     private static int ScoreShow(TvMazeShowDto show, string title, string? year)
     {
-        var wanted = Normalize(title);
-        var actual = Normalize(show.Name);
+        var wanted = TextNormalizer.Normalize(title);
+        var actual = TextNormalizer.Normalize(show.Name);
         var score = wanted == actual ? 100 : TokenScore(wanted, actual);
         if (int.TryParse(year, out var wantedYear) && DateTime.TryParse(show.Premiered, out var premiered))
         {
@@ -74,9 +74,6 @@ public sealed class TvMazeService
         if (a.Count == 0 || b.Count == 0) return 0;
         return (int)Math.Round(80d * a.Intersect(b).Count() / Math.Max(a.Count, b.Count));
     }
-
-    private static string Normalize(string value) => string.Join(' ', System.Text.RegularExpressions.Regex
-        .Replace(value.ToLowerInvariant(), @"[^a-z0-9]+", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
     private static async Task<T?> TryGetAsync<T>(string path, CancellationToken token)
     {
